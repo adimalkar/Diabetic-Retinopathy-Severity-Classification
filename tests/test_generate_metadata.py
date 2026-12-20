@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import sys
 import types
 from pathlib import Path
@@ -24,6 +25,10 @@ class _FakeColumn:
 
     def __gt__(self, other: int) -> _FakeColumn:
         self.ops.append(("gt", other))
+        return self
+
+    def __ne__(self, other: object) -> _FakeColumn:  # type: ignore[override]
+        self.ops.append(("ne", other))
         return self
 
 
@@ -143,9 +148,15 @@ def metadata_module(monkeypatch: pytest.MonkeyPatch) -> Any:
     def col(col_name: str) -> _FakeColumn:
         return _FakeColumn(col_name)
 
+    def when(condition: _FakeColumn, value: _FakeColumn) -> _FakeColumn:
+        col_obj = _FakeColumn("when")
+        col_obj.ops.append(("when", (condition, value)))
+        return col_obj
+
     sql_mod.SparkSession = SparkSession  # type: ignore[attr-defined]
     funcs_mod.regexp_extract = regexp_extract  # type: ignore[attr-defined]
     funcs_mod.col = col  # type: ignore[attr-defined]
+    funcs_mod.when = when  # type: ignore[attr-defined]
     pyspark_mod.sql = sql_mod  # type: ignore[attr-defined]
 
     monkeypatch.setitem(sys.modules, "pyspark", pyspark_mod)
@@ -184,8 +195,28 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
     assert len(frame.added_columns) == 1
     col_name, col_expr = frame.added_columns[0]
     assert col_name == "class"
-    assert ("regexp_extract", (r"/train/(\d)/", 1)) in col_expr.ops
-    assert ("cast", "int") in col_expr.ops
+    # Must guard empty string from regexp_extract before casting to int (ANSI-safe)
+    assert len(col_expr.ops) == 1
+    op_name, (cond_col, value_col) = col_expr.ops[0]
+    assert op_name == "when"
+    assert ("regexp_extract", (r"/train/(\d)/", 1)) in cond_col.ops
+    assert ("ne", "") in cond_col.ops
+    assert ("cast", "int") in value_col.ops
+
+    # Evaluate extracted pattern and guarded cast against realistic paths
+    pattern = dict(cond_col.ops)["regexp_extract"][0]
+    sample_paths = [
+        ("gs://bucket/root/dr_unified_v2/train/0/img0.jpg", 0),
+        ("gs://bucket/root/dr_unified_v2/train/4/sub/img4.jpg", 4),
+        ("gs://bucket/root/dr_unified_v2/train/10/bad.jpg", None),
+        ("gs://bucket/root/dr_unified_v2/val/2/wrong_split.jpg", None),
+    ]
+    for sample_path, expected in sample_paths:
+        match = re.search(pattern, sample_path)
+        raw = match.group(1) if match else ""
+        # Empty string must never be passed to int()
+        parsed = int(raw) if raw != "" else None
+        assert parsed == expected
 
     # Must filter both unmatched (NULL) class labels and small files
     assert len(frame.filters) == 2
@@ -205,17 +236,37 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
     ("bucket", "version", "split", "min_size"),
     [
         ("", "v1", "train", 10),
+        ("   ", "v1", "train", 10),
+        ("///", "v1", "train", 10),
+        ("gs://", "v1", "train", 10),
+        ("gs:///", "v1", "train", 10),
+        ("://bucket", "v1", "train", 10),
+        (None, "v1", "train", 10),
         ("gs://b", "", "train", 10),
+        ("gs://b", "   ", "train", 10),
+        ("gs://b", "v1/", "train", 10),
+        ("gs://b", "a/b", "train", 10),
+        ("gs://b", "..", "train", 10),
+        ("gs://b", "v1\\sub", "train", 10),
         ("gs://b", "v1", "", 10),
+        ("gs://b", "v1", "   ", 10),
+        ("gs://b", "v1", "train/", 10),
+        ("gs://b", "v1", "../val", 10),
+        ("gs://b", "v1", ".", 10),
+        ("gs://b", "v1", "train\x00", 10),
         ("gs://b", "v1", "train", -1),
+        ("gs://b", "v1", "train", True),
+        ("gs://b", "v1", "train", False),
+        ("gs://b", "v1", "train", 10.5),
+        ("gs://b", "v1", "train", "10"),
     ],
 )
 def test_extract_split_metadata_validates_inputs(
     metadata_module: Any,
-    bucket: str,
-    version: str,
-    split: str,
-    min_size: int,
+    bucket: Any,
+    version: Any,
+    split: Any,
+    min_size: Any,
 ) -> None:
     spark = _FakeSparkSession()
     with pytest.raises(ValueError):
@@ -226,6 +277,21 @@ def test_extract_split_metadata_validates_inputs(
             split=split,
             min_file_size=min_size,
         )
+
+
+def test_run_etl_fails_fast_on_invalid_config(metadata_module: Any) -> None:
+    spark = _FakeSparkSession()
+    with pytest.raises(ValueError, match="bucket"):
+        metadata_module.run_etl(spark=spark, bucket="gs://")
+    with pytest.raises(ValueError, match="min_file_size"):
+        metadata_module.run_etl(spark=spark, min_file_size=-5)
+    with pytest.raises(ValueError, match="min_file_size"):
+        metadata_module.run_etl(spark=spark, min_file_size=True)
+    with pytest.raises(ValueError, match="versions"):
+        metadata_module.run_etl(spark=spark, versions="dr_unified_v2")
+    with pytest.raises(ValueError, match="splits"):
+        metadata_module.run_etl(spark=spark, splits="train")
+    assert spark.read.loaded_paths == []
 
 
 def test_run_etl_logs_error_to_stderr_and_continues(

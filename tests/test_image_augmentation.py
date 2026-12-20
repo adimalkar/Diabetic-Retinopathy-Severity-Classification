@@ -111,7 +111,10 @@ def test_init_rejects_invalid_image_size(
         augmentation_module.MedicalImageAugmenter(image_size=bad_size)
 
 
-@pytest.mark.parametrize("bad_prob", [-0.1, 1.1, True, False, "0.5"])
+@pytest.mark.parametrize(
+    "bad_prob",
+    [-0.1, 1.1, float("nan"), float("inf"), float("-inf"), 10**400, True, False, "0.5"],
+)
 def test_init_rejects_invalid_clahe_prob(
     augmentation_module: Any, bad_prob: Any
 ) -> None:
@@ -204,10 +207,13 @@ def test_augment_respects_clahe_prob_zero_and_one(
     assert calls == 1
 
 
-def test_augment_rejects_empty_path(augmentation_module: Any) -> None:
+@pytest.mark.parametrize("bad_path", ["", "   ", "\t\n", None, 123, b"fundus.png"])
+def test_augment_rejects_invalid_path(
+    augmentation_module: Any, bad_path: Any
+) -> None:
     augmenter = augmentation_module.MedicalImageAugmenter()
     with pytest.raises(ValueError, match="non-empty"):
-        augmenter.augment("")
+        augmenter.augment(bad_path)
 
 
 def test_augment_raises_ioerror_with_cause_on_missing_or_corrupt_file(

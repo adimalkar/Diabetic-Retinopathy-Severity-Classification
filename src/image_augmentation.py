@@ -30,7 +30,7 @@ class MedicalImageAugmenter:
         if (
             isinstance(clahe_prob, bool)
             or not isinstance(clahe_prob, (int, float))
-            or not (0.0 <= float(clahe_prob) <= 1.0)
+            or not (0.0 <= clahe_prob <= 1.0)
         ):
             raise ValueError(
                 f"clahe_prob must be between 0.0 and 1.0, got {clahe_prob!r}"
@@ -82,7 +82,12 @@ class MedicalImageAugmenter:
         Returns:
             torch.Tensor: Augmented image tensor ready for the PyTorch DataLoader
         """
-        if not image_path:
+        if not isinstance(image_path, (str, os.PathLike)):
+            raise ValueError(
+                f"image_path must be a non-empty path, got {image_path!r}"
+            )
+        path_value = os.fspath(image_path)
+        if not isinstance(path_value, str) or not path_value.strip():
             raise ValueError("image_path must be a non-empty path")
 
         try:

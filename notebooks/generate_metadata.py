@@ -19,11 +19,17 @@ def _normalize_bucket(bucket: str) -> str:
     """Validate and normalize a bucket URI or base directory path."""
     if not isinstance(bucket, str) or not bucket.strip():
         raise ValueError("bucket must be a non-empty string")
-    if "://" in bucket:
-        scheme, _, rest = bucket.partition("://")
-        if not scheme.strip() or not rest.strip("/ "):
+    if "\x00" in bucket:
+        raise ValueError(f"bucket must not contain null bytes, got {bucket!r}")
+    cleaned = bucket.strip()
+    if "://" in cleaned:
+        scheme, _, rest = cleaned.partition("://")
+        if (
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme)
+            or not rest.strip("/ ")
+        ):
             raise ValueError(f"bucket must contain a valid URI, got {bucket!r}")
-    base = bucket.rstrip("/")
+    base = cleaned.rstrip("/")
     if not base.strip():
         raise ValueError(f"bucket must be a non-empty string, got {bucket!r}")
     return base
@@ -33,9 +39,16 @@ def _validate_path_segment(value: str, name: str) -> None:
     """Ensure a dataset version or split is a single safe path segment."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
-    if value in {".", ".."} or "/" in value or "\\" in value or "\x00" in value:
+    if (
+        value != value.strip()
+        or value in {".", ".."}
+        or "/" in value
+        or "\\" in value
+        or "\x00" in value
+    ):
         raise ValueError(
-            f"{name} must be a single path segment without separators, got {value!r}"
+            f"{name} must be a single path segment without separators "
+            f"or outer whitespace, got {value!r}"
         )
 
 
@@ -66,7 +79,7 @@ def extract_split_metadata(
 
     input_path = f"{base}/{version}/{split}/*"
     output_path = f"{base}/etl_metadata/{version}_{split}_metadata.csv"
-    class_pattern = rf"/{re.escape(split)}/(\d)/"
+    class_pattern = rf"/{re.escape(version)}/{re.escape(split)}/(\d)/"
 
     print(f"Starting: {version}/{split}")
 
@@ -118,10 +131,20 @@ def run_etl(
     """Run metadata extraction across all configured dataset versions and splits."""
     base = _normalize_bucket(bucket)
     _validate_min_file_size(min_file_size)
-    if isinstance(versions, (str, bytes)):
-        raise ValueError("versions must be a sequence of strings, not a bare string")
-    if isinstance(splits, (str, bytes)):
-        raise ValueError("splits must be a sequence of strings, not a bare string")
+    if isinstance(versions, (str, bytes)) or not isinstance(versions, Sequence):
+        raise ValueError("versions must be a sequence of strings")
+    if isinstance(splits, (str, bytes)) or not isinstance(splits, Sequence):
+        raise ValueError("splits must be a sequence of strings")
+
+    validated_versions = list(versions)
+    validated_splits = list(splits)
+    for version in validated_versions:
+        _validate_path_segment(version, "version")
+    for split in validated_splits:
+        _validate_path_segment(split, "split")
+
+    if not validated_versions or not validated_splits:
+        return []
 
     if spark is None:
         spark = SparkSession.builder.appName("ImageMetadataETL").getOrCreate()
@@ -129,8 +152,8 @@ def run_etl(
     outputs: list[str] = []
 
     # Loop through all dataset versions and splits
-    for version in versions:
-        for split in splits:
+    for version in validated_versions:
+        for split in validated_splits:
             input_path = f"{base}/{version}/{split}/*"
             try:
                 output_path = extract_split_metadata(

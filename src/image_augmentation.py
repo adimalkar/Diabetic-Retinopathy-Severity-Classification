@@ -91,10 +91,10 @@ class MedicalImageAugmenter:
             raise ValueError("image_path must be a non-empty path")
 
         try:
-            with Image.open(image_path) as img:
+            with Image.open(path_value) as img:
                 image = img.convert("RGB")
         except Exception as e:
-            raise IOError(f"Failed to load image at {image_path}: {e}") from e
+            raise IOError(f"Failed to load image at {path_value}: {e}") from e
 
         # Apply medical contrast enhancement with configured probability
         if self.clahe_prob > 0.0 and random.random() < self.clahe_prob:

@@ -199,7 +199,7 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
     assert len(col_expr.ops) == 1
     op_name, (cond_col, value_col) = col_expr.ops[0]
     assert op_name == "when"
-    assert ("regexp_extract", (r"/train/(\d)/", 1)) in cond_col.ops
+    assert ("regexp_extract", (r"/dr_unified_v2/train/(\d)/", 1)) in cond_col.ops
     assert ("ne", "") in cond_col.ops
     assert ("cast", "int") in value_col.ops
 
@@ -208,8 +208,10 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
     sample_paths = [
         ("gs://bucket/root/dr_unified_v2/train/0/img0.jpg", 0),
         ("gs://bucket/root/dr_unified_v2/train/4/sub/img4.jpg", 4),
+        ("gs://bucket/train/9/dr_unified_v2/train/2/img2.jpg", 2),
         ("gs://bucket/root/dr_unified_v2/train/10/bad.jpg", None),
         ("gs://bucket/root/dr_unified_v2/val/2/wrong_split.jpg", None),
+        ("gs://bucket/root/other_version/train/3/wrong_version.jpg", None),
     ]
     for sample_path, expected in sample_paths:
         match = re.search(pattern, sample_path)
@@ -241,15 +243,21 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
         ("gs://", "v1", "train", 10),
         ("gs:///", "v1", "train", 10),
         ("://bucket", "v1", "train", 10),
+        ("gs ://bucket", "v1", "train", 10),
+        ("123://bucket", "v1", "train", 10),
+        ("gs://bucket\x00evil", "v1", "train", 10),
         (None, "v1", "train", 10),
         ("gs://b", "", "train", 10),
         ("gs://b", "   ", "train", 10),
+        ("gs://b", " v1", "train", 10),
+        ("gs://b", "v1 ", "train", 10),
         ("gs://b", "v1/", "train", 10),
         ("gs://b", "a/b", "train", 10),
         ("gs://b", "..", "train", 10),
         ("gs://b", "v1\\sub", "train", 10),
         ("gs://b", "v1", "", 10),
         ("gs://b", "v1", "   ", 10),
+        ("gs://b", "v1", " train ", 10),
         ("gs://b", "v1", "train/", 10),
         ("gs://b", "v1", "../val", 10),
         ("gs://b", "v1", ".", 10),
@@ -279,8 +287,31 @@ def test_extract_split_metadata_validates_inputs(
         )
 
 
+def test_extract_split_metadata_trims_bucket_and_escapes_version(
+    metadata_module: Any,
+) -> None:
+    spark = _FakeSparkSession()
+    out = metadata_module.extract_split_metadata(
+        spark=spark,
+        bucket="  gs://bucket/root/ ",
+        version="v1.0",
+        split="train",
+    )
+
+    assert out == "gs://bucket/root/etl_metadata/v1.0_train_metadata.csv"
+    assert spark.read.loaded_paths == ["gs://bucket/root/v1.0/train/*"]
+    frame = spark.read.frames[0]
+    _, col_expr = frame.added_columns[0]
+    _, (cond_col, _) = col_expr.ops[0]
+    pattern = dict(cond_col.ops)["regexp_extract"][0]
+    assert pattern == r"/v1\.0/train/(\d)/"
+    assert re.search(pattern, "gs://bucket/root/v1.0/train/3/img.jpg") is not None
+    assert re.search(pattern, "gs://bucket/root/v1X0/train/3/img.jpg") is None
+
+
 def test_run_etl_fails_fast_on_invalid_config(metadata_module: Any) -> None:
     spark = _FakeSparkSession()
+    pyspark_sql = sys.modules["pyspark.sql"]
     with pytest.raises(ValueError, match="bucket"):
         metadata_module.run_etl(spark=spark, bucket="gs://")
     with pytest.raises(ValueError, match="min_file_size"):
@@ -289,9 +320,27 @@ def test_run_etl_fails_fast_on_invalid_config(metadata_module: Any) -> None:
         metadata_module.run_etl(spark=spark, min_file_size=True)
     with pytest.raises(ValueError, match="versions"):
         metadata_module.run_etl(spark=spark, versions="dr_unified_v2")
+    with pytest.raises(ValueError, match="versions"):
+        metadata_module.run_etl(spark=spark, versions=None)
     with pytest.raises(ValueError, match="splits"):
         metadata_module.run_etl(spark=spark, splits="train")
+    with pytest.raises(ValueError, match="splits"):
+        metadata_module.run_etl(spark=spark, splits={"train"})
+    with pytest.raises(ValueError, match="version"):
+        metadata_module.run_etl(spark=None, versions=["v1", "../escape"])
+    with pytest.raises(ValueError, match="split"):
+        metadata_module.run_etl(spark=None, splits=["train", "bad/split"])
     assert spark.read.loaded_paths == []
+    assert pyspark_sql.SparkSession.builder.created is False
+
+
+def test_run_etl_returns_empty_without_spark_when_no_work(
+    metadata_module: Any,
+) -> None:
+    pyspark_sql = sys.modules["pyspark.sql"]
+    assert metadata_module.run_etl(spark=None, versions=[]) == []
+    assert metadata_module.run_etl(spark=None, splits=[]) == []
+    assert pyspark_sql.SparkSession.builder.created is False
 
 
 def test_run_etl_logs_error_to_stderr_and_continues(

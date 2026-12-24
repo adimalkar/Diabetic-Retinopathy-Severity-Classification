@@ -231,3 +231,27 @@ def test_augment_raises_ioerror_with_cause_on_missing_or_corrupt_file(
     with pytest.raises(IOError, match="Failed to load image") as corrupt_exc:
         augmenter.augment(str(corrupt))
     assert corrupt_exc.value.__cause__ is not None
+
+
+def test_augment_evaluates_pathlike_fspath_once(
+    augmentation_module: Any, tmp_path: Path
+) -> None:
+    img_path = tmp_path / "fundus_once.png"
+    Image.new("RGB", (32, 32), color=(100, 110, 120)).save(img_path)
+
+    class OneShotPath:
+        def __init__(self, target: str) -> None:
+            self.target = target
+            self.calls = 0
+
+        def __fspath__(self) -> str:
+            self.calls += 1
+            if self.calls > 1:
+                raise AssertionError("__fspath__ called more than once")
+            return self.target
+
+    path_obj = OneShotPath(str(img_path))
+    augmenter = augmentation_module.MedicalImageAugmenter(image_size=16, clahe_prob=0.0)
+    tensor = augmenter.augment(path_obj)
+    assert path_obj.calls == 1
+    assert tensor.data.shape == (3, 16, 16)

@@ -158,6 +158,15 @@ def test_apply_clahe_rejects_non_image(augmentation_module: Any) -> None:
         augmenter.apply_clahe("not-an-image")
 
 
+@pytest.mark.parametrize("size", [(0, 0), (0, 16), (16, 0)])
+def test_apply_clahe_rejects_empty_dimensions(
+    augmentation_module: Any, size: tuple[int, int]
+) -> None:
+    augmenter = augmentation_module.MedicalImageAugmenter()
+    with pytest.raises(ValueError, match="non-zero width and height"):
+        augmenter.apply_clahe(Image.new("RGB", size))
+
+
 def test_augment_loads_path_and_returns_normalized_tensor(
     augmentation_module: Any, tmp_path: Path
 ) -> None:
@@ -207,13 +216,53 @@ def test_augment_respects_clahe_prob_zero_and_one(
     assert calls == 1
 
 
-@pytest.mark.parametrize("bad_path", ["", "   ", "\t\n", None, 123, b"fundus.png"])
+@pytest.mark.parametrize(
+    "bad_path", ["", "   ", "\t\n", "fundus\x00.png", None, 123, b"fundus.png"]
+)
 def test_augment_rejects_invalid_path(
     augmentation_module: Any, bad_path: Any
 ) -> None:
     augmenter = augmentation_module.MedicalImageAugmenter()
     with pytest.raises(ValueError, match="non-empty"):
         augmenter.augment(bad_path)
+
+
+def test_augment_clahe_probability_threshold(
+    augmentation_module: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    img_path = tmp_path / "fundus_prob.jpg"
+    Image.new("RGB", (32, 32), color=(110, 120, 130)).save(img_path)
+
+    calls = 0
+
+    def spy_clahe(self: Any, image: Image.Image) -> Image.Image:
+        nonlocal calls
+        calls += 1
+        return image
+
+    monkeypatch.setattr(
+        augmentation_module.MedicalImageAugmenter, "apply_clahe", spy_clahe
+    )
+    augmenter = augmentation_module.MedicalImageAugmenter(image_size=16, clahe_prob=0.5)
+
+    monkeypatch.setattr(augmentation_module.random, "random", lambda: 0.4999)
+    augmenter.augment(img_path)
+    assert calls == 1
+
+    monkeypatch.setattr(augmentation_module.random, "random", lambda: 0.5)
+    augmenter.augment(img_path)
+    assert calls == 1
+
+
+def test_augment_raises_ioerror_with_cause_on_directory_path(
+    augmentation_module: Any, tmp_path: Path
+) -> None:
+    augmenter = augmentation_module.MedicalImageAugmenter()
+    with pytest.raises(IOError, match="Failed to load image") as exc_info:
+        augmenter.augment(tmp_path)
+    assert isinstance(exc_info.value.__cause__, OSError)
 
 
 def test_augment_raises_ioerror_with_cause_on_missing_or_corrupt_file(

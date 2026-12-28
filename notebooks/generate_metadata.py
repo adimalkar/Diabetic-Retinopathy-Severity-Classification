@@ -15,6 +15,10 @@ SPLITS = ["train", "val", "test"]
 MIN_FILE_SIZE_BYTES = 10_000
 
 
+_AUTHORITY_REQUIRED_SCHEMES = {"gs", "s3", "s3a", "s3n", "abfss", "wasbs"}
+_GLOB_CHARS = set("*?[]{}")
+
+
 def _normalize_bucket(bucket: str) -> str:
     """Validate and normalize a bucket URI or base directory path."""
     if not isinstance(bucket, str) or not bucket.strip():
@@ -29,9 +33,16 @@ def _normalize_bucket(bucket: str) -> str:
             or not rest.strip("/ ")
         ):
             raise ValueError(f"bucket must contain a valid URI, got {bucket!r}")
+        if scheme.lower() in _AUTHORITY_REQUIRED_SCHEMES:
+            authority = rest.partition("/")[0]
+            if not authority.strip():
+                raise ValueError(
+                    f"bucket URI for {scheme}:// must include a bucket name, "
+                    f"got {bucket!r}"
+                )
     base = cleaned.rstrip("/")
-    if not base.strip():
-        raise ValueError(f"bucket must be a non-empty string, got {bucket!r}")
+    if not base.strip() or base != base.rstrip():
+        raise ValueError(f"bucket must be a valid non-empty path, got {bucket!r}")
     return base
 
 
@@ -44,11 +55,12 @@ def _validate_path_segment(value: str, name: str) -> None:
         or value in {".", ".."}
         or "/" in value
         or "\\" in value
-        or "\x00" in value
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        or any(ch in _GLOB_CHARS for ch in value)
     ):
         raise ValueError(
-            f"{name} must be a single path segment without separators "
-            f"or outer whitespace, got {value!r}"
+            f"{name} must be a single path segment without separators, "
+            f"glob wildcards, control characters, or outer whitespace, got {value!r}"
         )
 
 
@@ -145,6 +157,18 @@ def run_etl(
 
     if not validated_versions or not validated_splits:
         return []
+
+    seen_outputs: dict[str, tuple[str, str]] = {}
+    for version in validated_versions:
+        for split in validated_splits:
+            filename = f"{version}_{split}_metadata.csv"
+            previous = seen_outputs.get(filename)
+            if previous is not None:
+                raise ValueError(
+                    f"Output filename collision for {filename!r}: "
+                    f"{previous!r} and {(version, split)!r}"
+                )
+            seen_outputs[filename] = (version, split)
 
     if spark is None:
         spark = SparkSession.builder.appName("ImageMetadataETL").getOrCreate()

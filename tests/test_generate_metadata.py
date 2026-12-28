@@ -246,6 +246,11 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
         ("gs ://bucket", "v1", "train", 10),
         ("123://bucket", "v1", "train", 10),
         ("gs://bucket\x00evil", "v1", "train", 10),
+        ("gs:///bucket", "v1", "train", 10),
+        ("GS:///bucket", "v1", "train", 10),
+        ("s3:///bucket", "v1", "train", 10),
+        ("gs:// /root", "v1", "train", 10),
+        ("gs://bucket/root  /", "v1", "train", 10),
         (None, "v1", "train", 10),
         ("gs://b", "", "train", 10),
         ("gs://b", "   ", "train", 10),
@@ -255,6 +260,13 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
         ("gs://b", "a/b", "train", 10),
         ("gs://b", "..", "train", 10),
         ("gs://b", "v1\\sub", "train", 10),
+        ("gs://b", "v*", "train", 10),
+        ("gs://b", "v?", "train", 10),
+        ("gs://b", "v[1]", "train", 10),
+        ("gs://b", "{v1,v2}", "train", 10),
+        ("gs://b", "v1\n2", "train", 10),
+        ("gs://b", "v1\t2", "train", 10),
+        ("gs://b", "v1\x7f", "train", 10),
         ("gs://b", "v1", "", 10),
         ("gs://b", "v1", "   ", 10),
         ("gs://b", "v1", " train ", 10),
@@ -330,6 +342,43 @@ def test_run_etl_fails_fast_on_invalid_config(metadata_module: Any) -> None:
         metadata_module.run_etl(spark=None, versions=["v1", "../escape"])
     with pytest.raises(ValueError, match="split"):
         metadata_module.run_etl(spark=None, splits=["train", "bad/split"])
+    assert spark.read.loaded_paths == []
+    assert pyspark_sql.SparkSession.builder.created is False
+
+
+def test_extract_split_metadata_allows_file_uri(metadata_module: Any) -> None:
+    spark = _FakeSparkSession()
+    out = metadata_module.extract_split_metadata(
+        spark=spark,
+        bucket="file:///tmp/retino/",
+        version="dr_unified_v2",
+        split="val",
+    )
+    assert out == "file:///tmp/retino/etl_metadata/dr_unified_v2_val_metadata.csv"
+    assert spark.read.loaded_paths == ["file:///tmp/retino/dr_unified_v2/val/*"]
+
+
+def test_run_etl_rejects_colliding_output_paths(metadata_module: Any) -> None:
+    spark = _FakeSparkSession()
+    pyspark_sql = sys.modules["pyspark.sql"]
+    with pytest.raises(ValueError, match="collision"):
+        metadata_module.run_etl(
+            spark=None,
+            versions=["v1", "v1"],
+            splits=["train"],
+        )
+    with pytest.raises(ValueError, match="collision"):
+        metadata_module.run_etl(
+            spark=spark,
+            versions=["v1"],
+            splits=["train", "train"],
+        )
+    with pytest.raises(ValueError, match="collision"):
+        metadata_module.run_etl(
+            spark=None,
+            versions=["a_b", "a"],
+            splits=["c", "b_c"],
+        )
     assert spark.read.loaded_paths == []
     assert pyspark_sql.SparkSession.builder.created is False
 

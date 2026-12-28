@@ -64,6 +64,10 @@ class MedicalImageAugmenter:
             raise TypeError(
                 f"image must be a PIL.Image.Image, got {type(image).__name__}"
             )
+        if image.width <= 0 or image.height <= 0:
+            raise ValueError(
+                f"image must have non-zero width and height, got {image.size!r}"
+            )
 
         # Enhance luminance in YCbCr and merge back to preserve retinal color balance
         # (In a full pipeline, OpenCV's cv2.createCLAHE would be used on LAB.)
@@ -87,8 +91,12 @@ class MedicalImageAugmenter:
                 f"image_path must be a non-empty path, got {image_path!r}"
             )
         path_value = os.fspath(image_path)
-        if not isinstance(path_value, str) or not path_value.strip():
-            raise ValueError("image_path must be a non-empty path")
+        if (
+            not isinstance(path_value, str)
+            or not path_value.strip()
+            or "\x00" in path_value
+        ):
+            raise ValueError("image_path must be a non-empty path without null bytes")
 
         try:
             with Image.open(path_value) as img:

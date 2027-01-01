@@ -304,3 +304,49 @@ def test_augment_evaluates_pathlike_fspath_once(
     tensor = augmenter.augment(path_obj)
     assert path_obj.calls == 1
     assert tensor.data.shape == (3, 16, 16)
+
+
+@pytest.mark.parametrize("mode", ["I;16", "I;16L", "I;16B", "I;16N"])
+def test_apply_clahe_preserves_dynamic_range_for_16bit_modes(
+    augmentation_module: Any, mode: str
+) -> None:
+    augmenter = augmentation_module.MedicalImageAugmenter()
+    # Direct PIL .convert("RGB") clips all values >= 255 to 255 (solid white).
+    # Build via frombytes because Pillow's .convert(mode) downgrades I;16L/B/N via L.
+    grad = np.tile(np.linspace(1000, 40000, 64, dtype=np.uint16), (64, 1))
+    dtype = ">u2" if mode == "I;16B" else "<u2"
+    img = Image.frombytes(mode, (64, 64), grad.astype(dtype).tobytes())
+
+    result = augmenter.apply_clahe(img)
+    arr = np.asarray(result, dtype=np.float32)
+
+    assert result.mode == "RGB"
+    assert result.size == (64, 64)
+    assert arr.min() < 20.0
+    assert arr.max() < 220.0
+    assert arr.std() > 40.0
+
+
+def test_to_rgb_maps_16bit_endpoints(augmentation_module: Any) -> None:
+    low = Image.new("I;16", (4, 4), color=0)
+    high = Image.new("I;16", (4, 4), color=65535)
+    assert augmentation_module._to_rgb(low).getpixel((0, 0)) == (0, 0, 0)
+    assert augmentation_module._to_rgb(high).getpixel((0, 0)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("clahe_prob", [0.0, 1.0])
+def test_augment_loads_16bit_png_without_clipping(
+    augmentation_module: Any, tmp_path: Path, clahe_prob: float
+) -> None:
+    img_path = tmp_path / "fundus_16bit.png"
+    grad = np.tile(np.linspace(1000, 40000, 64, dtype=np.uint16), (64, 1))
+    Image.fromarray(grad).save(img_path)
+
+    augmenter = augmentation_module.MedicalImageAugmenter(
+        image_size=32, clahe_prob=clahe_prob
+    )
+    tensor = augmenter.augment(img_path)
+
+    assert tensor.data.shape == (3, 32, 32)
+    assert np.isfinite(tensor.data).all()
+    assert tensor.data.std() > 0.5

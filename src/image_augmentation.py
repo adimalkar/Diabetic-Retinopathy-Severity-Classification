@@ -7,6 +7,18 @@ import torch
 import torchvision.transforms as transforms
 from PIL import Image, ImageEnhance
 
+_UINT16_MODES = {"I;16", "I;16B", "I;16L", "I;16N"}
+
+
+def _to_rgb(image: Image.Image) -> Image.Image:
+    """Convert an image to RGB without clipping 16-bit grayscale inputs."""
+    if image.mode == "RGB":
+        return image
+    if image.mode in _UINT16_MODES:
+        scaled = image.convert("I").point(lambda px: px * (1.0 / 257.0))
+        return scaled.convert("L").convert("RGB")
+    return image.convert("RGB")
+
 
 class MedicalImageAugmenter:
     """
@@ -71,7 +83,7 @@ class MedicalImageAugmenter:
 
         # Enhance luminance in YCbCr and merge back to preserve retinal color balance
         # (In a full pipeline, OpenCV's cv2.createCLAHE would be used on LAB.)
-        rgb_image = image if image.mode == "RGB" else image.convert("RGB")
+        rgb_image = _to_rgb(image)
         y, cb, cr = rgb_image.convert("YCbCr").split()
         enhanced_y = ImageEnhance.Contrast(y).enhance(1.5)
         return Image.merge("YCbCr", (enhanced_y, cb, cr)).convert("RGB")
@@ -100,7 +112,8 @@ class MedicalImageAugmenter:
 
         try:
             with Image.open(path_value) as img:
-                image = img.convert("RGB")
+                # Copy RGB images so pixel data survives closing the file handle.
+                image = img.convert("RGB") if img.mode == "RGB" else _to_rgb(img)
         except Exception as e:
             raise IOError(f"Failed to load image at {path_value}: {e}") from e
 

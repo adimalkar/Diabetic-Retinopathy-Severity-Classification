@@ -251,6 +251,18 @@ def test_extract_split_metadata_pipeline(metadata_module: Any) -> None:
         ("s3:///bucket", "v1", "train", 10),
         ("gs:// /root", "v1", "train", 10),
         ("gs://bucket/root  /", "v1", "train", 10),
+        ("gs://bucket\nroot", "v1", "train", 10),
+        ("gs://bucket\troot", "v1", "train", 10),
+        ("gs://bucket/root\r", "v1", "train", 10),
+        ("gs://bucket/root\x7f", "v1", "train", 10),
+        ("gs://bucket/root*", "v1", "train", 10),
+        ("gs://bucket/root?", "v1", "train", 10),
+        ("gs://bucket/[ab]", "v1", "train", 10),
+        ("gs://bucket/{a,b}", "v1", "train", 10),
+        ("gs://bucket/root#frag", "v1", "train", 10),
+        ("gs://my bucket/root", "v1", "train", 10),
+        ("s3://my bucket/root", "v1", "train", 10),
+        ("gs://b", "etl_metadata", "train", 10),
         (None, "v1", "train", 10),
         ("gs://b", "", "train", 10),
         ("gs://b", "   ", "train", 10),
@@ -410,3 +422,24 @@ def test_run_etl_logs_error_to_stderr_and_continues(
         "gs://bucket/root/etl_metadata/v1_train_metadata.csv",
         "gs://bucket/root/etl_metadata/v1_test_metadata.csv",
     ]
+
+
+def test_run_etl_rejects_output_dir_as_version(metadata_module: Any) -> None:
+    pyspark_sql = sys.modules["pyspark.sql"]
+    with pytest.raises(ValueError, match="etl_metadata"):
+        metadata_module.run_etl(spark=None, versions=["etl_metadata"], splits=["train"])
+    assert pyspark_sql.SparkSession.builder.created is False
+
+
+def test_extract_split_metadata_allows_spaces_in_local_path(
+    metadata_module: Any,
+) -> None:
+    spark = _FakeSparkSession()
+    out = metadata_module.extract_split_metadata(
+        spark=spark,
+        bucket="file:///tmp/my retino/",
+        version="v1",
+        split="train",
+    )
+    assert out == "file:///tmp/my retino/etl_metadata/v1_train_metadata.csv"
+    assert spark.read.loaded_paths == ["file:///tmp/my retino/v1/train/*"]

@@ -17,14 +17,21 @@ MIN_FILE_SIZE_BYTES = 10_000
 
 _AUTHORITY_REQUIRED_SCHEMES = {"gs", "s3", "s3a", "s3n", "abfss", "wasbs"}
 _GLOB_CHARS = set("*?[]{}")
+_OUTPUT_DIR = "etl_metadata"
 
 
 def _normalize_bucket(bucket: str) -> str:
     """Validate and normalize a bucket URI or base directory path."""
     if not isinstance(bucket, str) or not bucket.strip():
         raise ValueError("bucket must be a non-empty string")
-    if "\x00" in bucket:
-        raise ValueError(f"bucket must not contain null bytes, got {bucket!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in bucket):
+        raise ValueError(
+            f"bucket must not contain control characters, got {bucket!r}"
+        )
+    if any(ch in _GLOB_CHARS or ch == "#" for ch in bucket):
+        raise ValueError(
+            f"bucket must not contain glob wildcards or URI fragments, got {bucket!r}"
+        )
     cleaned = bucket.strip()
     if "://" in cleaned:
         scheme, _, rest = cleaned.partition("://")
@@ -35,9 +42,9 @@ def _normalize_bucket(bucket: str) -> str:
             raise ValueError(f"bucket must contain a valid URI, got {bucket!r}")
         if scheme.lower() in _AUTHORITY_REQUIRED_SCHEMES:
             authority = rest.partition("/")[0]
-            if not authority.strip():
+            if not authority.strip() or any(ch.isspace() for ch in authority):
                 raise ValueError(
-                    f"bucket URI for {scheme}:// must include a bucket name, "
+                    f"bucket URI for {scheme}:// must include a valid bucket name, "
                     f"got {bucket!r}"
                 )
     base = cleaned.rstrip("/")
@@ -64,6 +71,15 @@ def _validate_path_segment(value: str, name: str) -> None:
         )
 
 
+def _validate_version(version: str) -> None:
+    """Ensure a dataset version is safe and cannot overlap the ETL output folder."""
+    _validate_path_segment(version, "version")
+    if version == _OUTPUT_DIR:
+        raise ValueError(
+            f"version must not collide with output directory {_OUTPUT_DIR!r}"
+        )
+
+
 def _validate_min_file_size(min_file_size: int) -> None:
     """Ensure min_file_size is a non-negative integer (rejecting bools)."""
     if (
@@ -85,12 +101,12 @@ def extract_split_metadata(
 ) -> str:
     """Extract and write image metadata CSV for a single dataset version and split."""
     base = _normalize_bucket(bucket)
-    _validate_path_segment(version, "version")
+    _validate_version(version)
     _validate_path_segment(split, "split")
     _validate_min_file_size(min_file_size)
 
     input_path = f"{base}/{version}/{split}/*"
-    output_path = f"{base}/etl_metadata/{version}_{split}_metadata.csv"
+    output_path = f"{base}/{_OUTPUT_DIR}/{version}_{split}_metadata.csv"
     class_pattern = rf"/{re.escape(version)}/{re.escape(split)}/(\d)/"
 
     print(f"Starting: {version}/{split}")
@@ -151,7 +167,7 @@ def run_etl(
     validated_versions = list(versions)
     validated_splits = list(splits)
     for version in validated_versions:
-        _validate_path_segment(version, "version")
+        _validate_version(version)
     for split in validated_splits:
         _validate_path_segment(split, "split")
 
